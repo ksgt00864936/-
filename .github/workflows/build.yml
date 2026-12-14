@@ -39,7 +39,7 @@ jobs:
           make clean || true
           make ARCHS=arm64 FINALPACKAGE=1 V=1
 
-       - name: 收集产物
+      - name: 收集产物
         run: |
           mkdir -p out
           SRC=$(find .theos/obj -maxdepth 1 -name 'SyCanClone.dylib' | head -1)
@@ -57,3 +57,9 @@ jobs:
           otool -l out/SyCanClone.dylib | grep -A3 LC_CODE_SIGNATURE || (echo "!! 产物没有代码签名" && exit 1)
           codesign -dvvv out/SyCanClone.dylib || true
           ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SyCanClone-dylib
+          path: out/*.dylib
+          if-no-files-found: error
