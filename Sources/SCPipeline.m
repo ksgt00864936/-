@@ -158,6 +158,7 @@ static void SCDarwinReloadCallback(CFNotificationCenterRef center, void *observe
 
     __weak typeof(self) weakSelf = self;
 
+    @try {
     switch (_config.transport) {
         case SCTransportUSB: {
             _usb = [[SCUSBPuller alloc] initWithPort:_config.port ?: SC_DEFAULT_PORT];
@@ -185,6 +186,11 @@ static void SCDarwinReloadCallback(CFNotificationCenterRef center, void *observe
             [self playLocalFile:_config.localPath];
             break;
         }
+    }
+    } @catch (NSException *e) {
+        SC_LOG(@"[PIPE] reload exception name=%@ reason=%@", e.name, e.reason);
+        _streamError = [NSString stringWithFormat:@"%@ 启动失败：%@",
+                        [_config transportName], e.reason ?: e.name];
     }
     SC_LOG(@"[PIPE] reload transport=%@ inject=%d", [_config transportName], _config.enabled);
 }

@@ -13,7 +13,22 @@
 }
 
 + (NSString *)preferencesPath {
-    return SC_PREFS_PATH;
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        /* 自签环境里 /var/mobile/Library/Preferences 是写不进去的（沙盒拒绝），
+         * 原来写那里会导致"点了直连，重启又变回已关闭"。改存 App 自己的容器。 */
+        NSArray<NSString *> *dirs = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,
+                                                                       NSUserDomainMask, YES);
+        NSString *dir = dirs.firstObject;
+        if (!dir.length) dir = NSTemporaryDirectory();
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:NULL];
+        path = [dir stringByAppendingPathComponent:@"com.sycan.clone.plist"];
+    });
+    return path;
 }
 
 - (id)init {
@@ -53,6 +68,10 @@
 
 - (void)reload {
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:[SCConfig preferencesPath]];
+    if (![d isKindOfClass:[NSDictionary class]]) {
+        /* 兼容旧版写在 /var/mobile/Library/Preferences 的配置 */
+        d = [NSDictionary dictionaryWithContentsOfFile:SC_PREFS_PATH];
+    }
     if (![d isKindOfClass:[NSDictionary class]]) {
         SC_LOG(@"prefs not found at %@, using defaults", [SCConfig preferencesPath]);
         return;

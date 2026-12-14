@@ -25,18 +25,24 @@ static void SCEntry(void) {
         SC_LOG(@" bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
         SC_LOG(@"==============================================");
 
-        [SCConfig shared];
+        @try { [SCConfig shared]; }
+        @catch (NSException *e) { SC_LOG(@"[BOOT] config failed %@", e.reason); }
 
         /* 1) 运行时 hook —— 必须最早 */
-        [[SCHookInstaller shared] install];
+        @try { [[SCHookInstaller shared] install]; }
+        @catch (NSException *e) { SC_LOG(@"[BOOT] hook install failed %@", e.reason); }
 
         /* 2) 授权：本地放行，卡密后台可选 */
-        [[SCLicense shared] startWithCompletion:^(BOOL ok) {
-            SC_LOG(@"[BOOT] license=%d (%@)", ok, [SCLicense shared].statusText);
-        }];
+        @try {
+            [[SCLicense shared] startWithCompletion:^(BOOL ok) {
+                SC_LOG(@"[BOOT] license=%d (%@)", ok, [SCLicense shared].statusText);
+            }];
+        }
+        @catch (NSException *e) { SC_LOG(@"[BOOT] license failed %@", e.reason); }
 
         /* 3) 管线 */
-        [[SCPipeline shared] start];
+        @try { [[SCPipeline shared] start]; }
+        @catch (NSException *e) { SC_LOG(@"[BOOT] pipeline start failed %@", e.reason); }
 
         /* 4) 悬浮面板 —— 等 App 启动完成后挂 */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),

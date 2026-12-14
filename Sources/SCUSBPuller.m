@@ -91,13 +91,18 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
     _running = YES;
     _stopRequested = NO;
     _generation++;
-    [_decoder flush];
+    if (_decoder) [_decoder flush];
     uintptr_t gen = _generation;
 
+    SC_LOG(@"[USB] start port=%u decoder=%@", self->_listenPort, _decoder ? @"yes" : @"nil");
+
     dispatch_async(_ioQueue, ^{
-        [self listenLoopForGeneration:gen];
+        @try {
+            [self listenLoopForGeneration:gen];
+        } @catch (NSException *e) {
+            SC_LOG(@"[USB] listener exception name=%@ reason=%@", e.name, e.reason);
+        }
     });
-    SC_LOG(@"[USB] listening device_port=%u", self->_listenPort);
 }
 
 - (void)stop {

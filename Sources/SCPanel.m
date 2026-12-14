@@ -5,12 +5,26 @@
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+/* 关键：悬浮窗口是全屏的，如果不做穿透，会把下面 App 的所有点击都吃掉
+ * （抖音的隐私协议"同意"按钮点不动就是这个原因）。
+ * 命中测试落在自己身上时返回 nil，触摸就会穿到下一层窗口。 */
+@interface SCPassthroughView : UIView
+@end
+
+@implementation SCPassthroughView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *v = [super hitTest:point withEvent:event];
+    return (v == self) ? nil : v;
+}
+@end
+
 @interface SCPanel () <PHPickerViewControllerDelegate, UIDocumentPickerDelegate,
                         UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @end
 
 @implementation SCPanel {
     UIWindow *_window;
+    NSString *_lastError;
     UIView *_panel;
     UIButton *_bubble;
     UILabel *_titleLabel;
@@ -62,8 +76,14 @@
     _window.frame = [UIScreen mainScreen].bounds;
     _window.windowLevel = UIWindowLevelAlert + 100;
     _window.backgroundColor = [UIColor clearColor];
-    _window.rootViewController = [UIViewController new];
-    _window.rootViewController.view.backgroundColor = [UIColor clearColor];
+
+    /* 用可穿透的容器做根视图：只有小球和面板本身接收点击 */
+    UIViewController *vc = [UIViewController new];
+    SCPassthroughView *root = [[SCPassthroughView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    root.backgroundColor = [UIColor clearColor];
+    vc.view = root;
+    vc.view.backgroundColor = [UIColor clearColor];
+    _window.rootViewController = vc;
     _window.hidden = NO;
 
     CGFloat w = 60, x = 16, y = 140;
@@ -202,17 +222,26 @@
 }
 
 - (void)refreshStatus {
-    _statusLabel.text = [SCPipeline shared].statusLine;
-    _currentLabel.text = [NSString stringWithFormat:@"当前：%@", [SCPipeline shared].statusLine];
+    NSString *line = _lastError.length ? _lastError : [SCPipeline shared].statusLine;
+    _statusLabel.text = line;
+    _currentLabel.text = [NSString stringWithFormat:@"当前：%@", line];
 }
 
 - (void)setTransport:(SCTransport)t {
     SCConfig *c = [SCConfig shared];
     c.transport = t;
     c.enabled = YES;
-    [c save];
-    [[SCPipeline shared] reloadConfig];
+
+    _lastError = nil;
+    @try {
+        [c save];
+        [[SCPipeline shared] reloadConfig];
+    } @catch (NSException *e) {
+        SC_LOG(@"[PANEL] reload exception name=%@ reason=%@", e.name, e.reason);
+        _lastError = [NSString stringWithFormat:@"异常：%@", e.reason ?: e.name];
+    }
     [self refreshButtons];
+    [self refreshStatus];
 }
 
 - (void)usbTapped  { [self setTransport:SCTransportUSB]; }
