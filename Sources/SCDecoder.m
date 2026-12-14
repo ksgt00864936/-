@@ -190,7 +190,9 @@ static void SCDecodeOutputCallback(void *refCon,
         /* Annex-B 参数集 */
         for (NSData *nal in SCSplitAnnexB(avcC)) {
             if (!nal.length) continue;
-            uint8_t t = nal.bytes[0] & 0x1F;
+            const uint8_t *nb = (const uint8_t *)nal.bytes;
+uint8_t t = nb[0] & 0x1F;
+
             if (t == 7) sps = nal;
             if (t == 8) pps = nal;
         }
