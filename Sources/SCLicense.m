@@ -102,8 +102,8 @@ static NSString *const kSCLicenseBaseURL = @"https://your-domain.example";
     NSDictionary *body = @{
         @"card_key": cardKey ?: @"",
         @"device_id": [self deviceId],
-        @"model": @([[UIDevice currentDevice] model]) ?: @"iPhone",
-        @"system": @([[UIDevice currentDevice] systemVersion]) ?: @"",
+        @"model": [[UIDevice currentDevice] model] ?: @"iPhone",
+        @"system": [[UIDevice currentDevice] systemVersion] ?: @"",
         @"client_version": @(SC_VERSION),
     };
     NSMutableURLRequest *req = [self requestWithPath:@"/api/v1/activate" body:body];
@@ -158,8 +158,10 @@ static NSString *const kSCLicenseBaseURL = @"https://your-domain.example";
         c2.license = lic;
         c2.offlineUntil = [d[@"offline_until"] doubleValue];
         [c2 save];
-        weakSelf->_authorized = [weakSelf verifyCompactLicense:lic];
-        weakSelf->_status = weakSelf->_authorized ? @"授权有效" : @"签名校验失败";
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_authorized = [strongSelf verifyCompactLicense:lic];
+        strongSelf->_status = strongSelf->_authorized ? @"授权有效" : @"签名校验失败";
     }] resume];
 }
 

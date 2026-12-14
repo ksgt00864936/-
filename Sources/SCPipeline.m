@@ -36,16 +36,20 @@
     _decoder = [SCDecoder new];
     __weak typeof(self) weakSelf = self;
     _decoder.onVideoFrame = ^(CVPixelBufferRef pb, CMTime pts) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return;
         SCFrameStore *store = [SCFrameStore shared];
-        store.rotation = weakSelf->_config.rotation;
-        store.mirrored = weakSelf->_config.mirrored;
+        store.rotation = strongSelf->_config.rotation;
+        store.mirrored = strongSelf->_config.mirrored;
         [store updatePixelBuffer:pb presentationTime:pts];
     };
     _decoder.onAudioFrame = ^(NSData *pcm, UInt32 rate, UInt32 chans, CMTime pts) {
         [[SCAudioStore shared] pushPCM:pcm sampleRate:rate channels:chans pts:pts];
     };
     _decoder.onError = ^(NSString *reason) {
-        weakSelf->_streamError = [reason copy];
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_streamError = [reason copy];
         SC_LOG(@"[PIPE] decoder: %@", reason);
     };
 
