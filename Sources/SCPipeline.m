@@ -5,6 +5,7 @@
 #import "SCDecoder.h"
 #import "SCFrameStore.h"
 #import "SCAudioStore.h"
+#import "SCPanel.h"
 #import <unistd.h>
 
 @implementation SCPipeline {
@@ -158,14 +159,18 @@ static void SCDarwinReloadCallback(CFNotificationCenterRef center, void *observe
 
     __weak typeof(self) weakSelf = self;
 
+    SCStep(@"④ 传输=%@", [_config transportName]);
+
     @try {
     switch (_config.transport) {
         case SCTransportUSB: {
+            SCStep(@"⑤ 创建监听器");
             _usb = [[SCUSBPuller alloc] initWithPort:_config.port ?: SC_DEFAULT_PORT];
             _usb.decoder = _decoder;
             _usb.onStateChanged = ^(BOOL connected, NSString *reason) {
                 [weakSelf setTransportConnected:connected source:@"USB"];
             };
+            SCStep(@"⑥ 启动监听");
             [_usb start];
             break;
         }

@@ -6,6 +6,7 @@
 #import "SCLicense.h"
 #import "SCFrameStore.h"
 #import "SCAudioStore.h"
+#import <signal.h>
 
 /* ==================== 入口 ====================
  * 用 __attribute__((constructor)) 而非 Cydia Substrate %ctor，
@@ -24,6 +25,10 @@ static void SCEntry(void) {
         SC_LOG(@" sy can clone %s (bootstrap)", SC_VERSION);
         SC_LOG(@" bundle=%@", [[NSBundle mainBundle] bundleIdentifier]);
         SC_LOG(@"==============================================");
+
+        /* socket 对端断开时写数据会触发 SIGPIPE，默认动作是直接杀进程。
+         * 这里忽略掉，避免"网络一断 App 就退"的假闪退。 */
+        signal(SIGPIPE, SIG_IGN);
 
         @try { [SCConfig shared]; }
         @catch (NSException *e) { SC_LOG(@"[BOOT] config failed %@", e.reason); }

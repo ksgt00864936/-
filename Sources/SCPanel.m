@@ -5,6 +5,34 @@
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+/* ==================== 步骤追踪 ====================
+ * 面板底部会实时显示"执行到第几步"。点直连后如果闪退，
+ * 闪退前最后显示的那一行就是崩在哪一步。
+ * 同时用 NSLog 打一份，方便以后取系统日志。 */
+static NSString *gSCStep;
+
+void SCStep(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+
+    static NSMutableArray<NSString *> *hist;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ hist = [NSMutableArray array]; });
+    [hist addObject:s];
+    while (hist.count > 3u) [hist removeObjectAtIndex:0];
+
+    gSCStep = [NSString stringWithFormat:@"步骤：%@", [hist componentsJoinedByString:@" » "]];
+    NSLog(@"[SYSCAN][STEP] %@", gSCStep);
+
+    if ([NSThread isMainThread]) {
+        [[SCPanel shared] refreshStatusNow];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{ [[SCPanel shared] refreshStatusNow]; });
+    }
+}
+
 /* 关键：悬浮窗口是全屏的，如果不做穿透，会把下面 App 的所有点击都吃掉
  * （抖音的隐私协议"同意"按钮点不动就是这个原因）。
  * 命中测试落在自己身上时返回 nil，触摸就会穿到下一层窗口。 */
@@ -100,6 +128,13 @@
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPan:)];
     [_bubble addGestureRecognizer:pan];
 
+    /* 长按小球：临时隐藏整个悬浮窗 10 秒。
+     * 用来验证"点不到同意"到底是不是被悬浮窗挡住了：
+     * 隐藏后如果同意能点，就是我们的窗口问题；仍然点不动，就是抖音自己的弹窗要求滑动。 */
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                                                     action:@selector(onLongPress:)];
+    [_bubble addGestureRecognizer:lp];
+
     _panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 300, 210)];
     _panel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.97];
     _panel.layer.cornerRadius = 18;
@@ -191,6 +226,16 @@
     }
 }
 
+- (void)onLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state != UIGestureRecognizerStateBegan) return;
+    _window.hidden = YES;
+    SC_LOG(@"[PANEL] window hidden 10s for test");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        self->_window.hidden = NO;
+    });
+}
+
 - (void)onPan:(UIPanGestureRecognizer *)g {
     UIView *v = g.view;
     CGPoint t = [g translationInView:v.superview];
@@ -222,9 +267,15 @@
 }
 
 - (void)refreshStatus {
-    NSString *line = _lastError.length ? _lastError : [SCPipeline shared].statusLine;
+    NSString *line = gSCStep.length ? gSCStep
+                   : (_lastError.length ? _lastError : [SCPipeline shared].statusLine);
     _statusLabel.text = line;
     _currentLabel.text = [NSString stringWithFormat:@"当前：%@", line];
+}
+
+- (void)refreshStatusNow {
+    if (!_statusLabel) return;
+    [self refreshStatus];
 }
 
 - (void)setTransport:(SCTransport)t {
@@ -233,12 +284,16 @@
     c.enabled = YES;
 
     _lastError = nil;
+    SCStep(@"① 保存配置");
     @try {
         [c save];
+        SCStep(@"② 重载管线");
         [[SCPipeline shared] reloadConfig];
+        SCStep(@"③ 管线重载完成");
     } @catch (NSException *e) {
         SC_LOG(@"[PANEL] reload exception name=%@ reason=%@", e.name, e.reason);
         _lastError = [NSString stringWithFormat:@"异常：%@", e.reason ?: e.name];
+        gSCStep = nil;
     }
     [self refreshButtons];
     [self refreshStatus];

@@ -6,4 +6,10 @@
 + (instancetype)shared;
 - (void)installIfNeeded;
 
+/* 立刻刷新面板上的状态文字 */
+- (void)refreshStatusNow;
+
+/* 调试用：把"当前执行到第几步"写到面板底部，闪退前最后一行就是线索 */
+extern void SCStep(NSString *fmt, ...);
+
 @end

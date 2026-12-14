@@ -1,4 +1,5 @@
 #import "SCUSBPuller.h"
+#import "SCPanel.h"
 #import <sys/socket.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
@@ -95,12 +96,14 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
     uintptr_t gen = _generation;
 
     SC_LOG(@"[USB] start port=%u decoder=%@", self->_listenPort, _decoder ? @"yes" : @"nil");
+    SCStep(@"⑦ 提交监听线程 port=%u", self->_listenPort);
 
     dispatch_async(_ioQueue, ^{
         @try {
             [self listenLoopForGeneration:gen];
         } @catch (NSException *e) {
             SC_LOG(@"[USB] listener exception name=%@ reason=%@", e.name, e.reason);
+            SCStep(@"⑦-b 监听线程异常：%@", e.reason);
         }
     });
 }
@@ -127,9 +130,11 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
 
 - (void)listenLoopForGeneration:(uintptr_t)gen {
     while (!_stopRequested && gen == _generation) {
+        SCStep(@"⑧ 创建 socket");
         int fd = socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) {
             SC_LOG(@"[USB] USB listener socket failed errno=%d", errno);
+            SCStep(@"⑧-a socket 失败 errno=%d", errno);
             break;
         }
         int on = 1;
@@ -141,17 +146,21 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
         addr.sin_port = htons(_listenPort);
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
+        SCStep(@"⑨ bind:28765");
         if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
             SC_LOG(@"[USB] USB listen failed errno=%d", errno);
+            SCStep(@"⑨-a bind 失败 errno=%d（端口被占用？）", errno);
             close(fd);
             break;
         }
         if (listen(fd, 1) != 0) {
             SC_LOG(@"[USB] listen() failed errno=%d", errno);
+            SCStep(@"⑨-b listen 失败 errno=%d", errno);
             close(fd);
             break;
         }
         _listenFD = fd;
+        SCStep(@"⑩ 已监听 %u，等待电脑连接", _listenPort);
 
         while (!_stopRequested && gen == _generation) {
             struct sockaddr_in peer;
@@ -165,6 +174,7 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
             setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             _clientFD = cfd;
             [self publishConnected:YES reason:@"accepted"];
+            SCStep(@"⑪ 已接受连接");
             [self receiveClient:cfd generation:gen];
             [self closeClientIfCurrent:cfd];
             if (_stopRequested) break;
