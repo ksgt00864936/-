@@ -46,6 +46,85 @@ void SCStep(NSString *fmt, ...) {
 }
 @end
 
+/* ==================== 自动点掉协议弹窗 ====================
+ * 启动后 60 秒内每秒扫描一次所有窗口：
+ *   1) 把弹窗里的滚动文本滑到底（有些 App 必须滑到底"同意"才解锁）；
+ *   2) 找到标题含"同意"（且不含"不同意"）的控件，直接替用户点下去。
+ * 找到就停，不再重复点。
+ */
+static NSArray<UIView *> *SCAllSubviews(UIView *v) {
+    NSMutableArray<UIView *> *out = [NSMutableArray arrayWithObject:v];
+    for (UIView *s in v.subviews) [out addObjectsFromArray:SCAllSubviews(s)];
+    return out;
+}
+
+static NSString *SCControlTitle(UIControl *c) {
+    if ([c isKindOfClass:[UIButton class]]) {
+        NSString *t = [(UIButton *)c titleForState:UIControlStateNormal];
+        if (t.length) return t;
+    }
+    for (UIView *sub in SCAllSubviews(c)) {
+        if ([sub isKindOfClass:[UILabel class]]) {
+            NSString *t = [(UILabel *)sub text];
+            if (t.length) return t;
+        }
+    }
+    return nil;
+}
+
+static BOOL SCAutoAgreeOnce(void) {
+    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        [wins addObjectsFromArray:((UIWindowScene *)scene).windows];
+    }
+    [wins addObjectsFromArray:[UIApplication sharedApplication].windows];
+
+    for (UIWindow *w in wins) {
+        if (w.hidden || w.alpha < 0.01) continue;
+        NSArray<UIView *> *views = SCAllSubviews(w);
+
+        /* 1) 先把滚动视图推到最底 */
+        for (UIView *v in views) {
+            if (![v isKindOfClass:[UIScrollView class]]) continue;
+            UIScrollView *sv = (UIScrollView *)v;
+            CGFloat maxY = MAX(0, sv.contentSize.height - sv.bounds.size.height);
+            if (sv.contentOffset.y + 1 < maxY) {
+                [sv setContentOffset:CGPointMake(sv.contentOffset.x, maxY) animated:NO];
+            }
+        }
+
+        /* 2) 找"同意"控件并点它 */
+        for (UIView *v in views) {
+            if (![v isKindOfClass:[UIControl class]]) continue;
+            UIControl *c = (UIControl *)v;
+            if (!c.enabled || c.hidden) continue;
+            NSString *title = SCControlTitle(c);
+            if (!title.length) continue;
+            if ([title containsString:@"不同意"]) continue;
+            if (![title containsString:@"同意"]) continue;
+            SC_LOG(@"[AUTOAGREE] tap %@", title);
+            [c sendActionsForControlEvents:UIControlEventTouchUpInside];
+            SCStep(@"已自动点掉协议弹窗");
+            return YES;
+        }
+    }
+    return NO;
+}
+
+void SCAutoAgreeStart(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (int i = 1; i <= 60; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (SCAutoAgreeOnce()) SC_LOG(@"[AUTOAGREE] ok");
+            });
+        }
+        SC_LOG(@"[AUTOAGREE] watcher started");
+    });
+}
+
 @interface SCPanel () <PHPickerViewControllerDelegate, UIDocumentPickerDelegate,
                         UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @end
@@ -101,22 +180,24 @@ void SCStep(NSString *fmt, ...) {
 
 - (void)buildWindow {
     _window = [self hostWindow];
-    _window.frame = [UIScreen mainScreen].bounds;
+    /* 关键：窗口不再是全屏，只占"小球 + 展开后的面板"这么大一块。
+     * 全屏透明窗口即使做命中穿透，也容易和 App 自己的弹窗抢点击；
+     * 窗口物理上只有一小块，窗口外的点击系统根本不会给到我们。 */
+    _window.frame = CGRectMake(16, 140, 60, 60);
     _window.windowLevel = UIWindowLevelAlert + 100;
     _window.backgroundColor = [UIColor clearColor];
 
-    /* 用可穿透的容器做根视图：只有小球和面板本身接收点击 */
     UIViewController *vc = [UIViewController new];
-    SCPassthroughView *root = [[SCPassthroughView alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    SCPassthroughView *root = [[SCPassthroughView alloc] initWithFrame:CGRectMake(0, 0, 60, 60)];
     root.backgroundColor = [UIColor clearColor];
     vc.view = root;
     vc.view.backgroundColor = [UIColor clearColor];
     _window.rootViewController = vc;
     _window.hidden = NO;
 
-    CGFloat w = 60, x = 16, y = 140;
+    CGFloat w = 60;
 
-    _bubble = [[UIButton alloc] initWithFrame:CGRectMake(x, y, w, w)];
+    _bubble = [[UIButton alloc] initWithFrame:CGRectMake(0, 0, w, w)];
     _bubble.backgroundColor = [UIColor colorWithRed:0.2 green:0.8 blue:0.45 alpha:0.9];
     _bubble.layer.cornerRadius = w / 2;
     _bubble.layer.masksToBounds = YES;
@@ -128,14 +209,12 @@ void SCStep(NSString *fmt, ...) {
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPan:)];
     [_bubble addGestureRecognizer:pan];
 
-    /* 长按小球：临时隐藏整个悬浮窗 10 秒。
-     * 用来验证"点不到同意"到底是不是被悬浮窗挡住了：
-     * 隐藏后如果同意能点，就是我们的窗口问题；仍然点不动，就是抖音自己的弹窗要求滑动。 */
+    /* 长按小球：临时隐藏整个悬浮窗 10 秒（应急，也用来验证是不是我们的窗口挡了点击） */
     UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                                                      action:@selector(onLongPress:)];
     [_bubble addGestureRecognizer:lp];
 
-    _panel = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 300, 210)];
+    _panel = [[UIView alloc] initWithFrame:CGRectMake(0, 66, 300, 210)];
     _panel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.97];
     _panel.layer.cornerRadius = 18;
     _panel.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -214,16 +293,38 @@ void SCStep(NSString *fmt, ...) {
 
 #pragma mark - 交互
 
+- (CGRect)clampedRect:(CGRect)r inScreen:(CGRect)screen {
+    if (r.size.width > screen.size.width) r.size.width = screen.size.width;
+    if (r.size.height > screen.size.height) r.size.height = screen.size.height;
+    if (r.origin.x < 0) r.origin.x = 0;
+    if (r.origin.y < 0) r.origin.y = 0;
+    if (CGRectGetMaxX(r) > screen.size.width) r.origin.x = screen.size.width - r.size.width;
+    if (CGRectGetMaxY(r) > screen.size.height) r.origin.y = screen.size.height - r.size.height;
+    return r;
+}
+
+/* 按"收起/展开"调整窗口大小，窗口只覆盖小球和面板本身 */
+- (void)applyLayout {
+    CGRect screen = [UIScreen mainScreen].bounds;
+    CGFloat bw = 60, pw = 300, ph = 210, gap = 6;
+    CGFloat cw = _expanded ? MAX(pw, bw) : bw;
+    CGFloat ch = _expanded ? (bw + gap + ph) : bw;
+
+    CGRect f = _window.frame;
+    f.size = CGSizeMake(cw, ch);
+    f = [self clampedRect:f inScreen:screen];
+    _window.frame = f;
+    _window.rootViewController.view.frame = CGRectMake(0, 0, cw, ch);
+
+    _bubble.frame = CGRectMake(0, 0, bw, bw);
+    _panel.frame = CGRectMake(0, bw + gap, pw, ph);
+    _panel.hidden = !_expanded;
+}
+
 - (void)toggleExpanded {
     _expanded = !_expanded;
-    _panel.hidden = !_expanded;
-    if (_expanded) {
-        CGRect f = _bubble.frame;
-        _panel.center = CGPointMake(MIN(MAX(f.origin.x + 150, 160),
-                                        [UIScreen mainScreen].bounds.size.width - 160),
-                                    f.origin.y + 120);
-        [self refreshButtons];
-    }
+    [self applyLayout];
+    if (_expanded) [self refreshButtons];
 }
 
 - (void)onLongPress:(UILongPressGestureRecognizer *)g {
@@ -237,12 +338,14 @@ void SCStep(NSString *fmt, ...) {
 }
 
 - (void)onPan:(UIPanGestureRecognizer *)g {
-    UIView *v = g.view;
-    CGPoint t = [g translationInView:v.superview];
-    v.center = CGPointMake(v.center.x + t.x, v.center.y + t.y);
-    [g setTranslation:CGPointZero inView:v.superview];
-    if (_expanded) {
-        _panel.center = CGPointMake(_panel.center.x + t.x, _panel.center.y + t.y);
+    CGPoint t = [g translationInView:_window];
+    CGRect f = _window.frame;
+    f.origin.x += t.x;
+    f.origin.y += t.y;
+    _window.frame = f;
+    [g setTranslation:CGPointZero inView:_window];
+    if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled) {
+        _window.frame = [self clampedRect:_window.frame inScreen:[UIScreen mainScreen].bounds];
     }
 }
 
@@ -299,6 +402,22 @@ void SCStep(NSString *fmt, ...) {
     [self refreshStatus];
 }
 
+/* 我们的窗口现在只有 60×60，弹窗/相册选择器必须挂在 App 自己的窗口上，
+ * 否则会被裁在这块小窗口里显示不全、也点不了。 */
+- (UIViewController *)presenter {
+    for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *w in ((UIWindowScene *)s).windows) {
+            if (w == _window || w.hidden) continue;
+            if (!w.isKeyWindow) continue;
+            UIViewController *vc = w.rootViewController;
+            while (vc.presentedViewController) vc = vc.presentedViewController;
+            if (vc) return vc;
+        }
+    }
+    return _window.rootViewController;
+}
+
 - (void)usbTapped  { [self setTransport:SCTransportUSB]; }
 - (void)pullTapped {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"拉流地址"
@@ -324,7 +443,7 @@ void SCStep(NSString *fmt, ...) {
         }
         [self setTransport:SCTransportRTSP];
     }]];
-    [_window.rootViewController presentViewController:ac animated:YES completion:nil];
+    [[self presenter] presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)mirrorTapped {
@@ -353,7 +472,7 @@ void SCStep(NSString *fmt, ...) {
     }
     dp.delegate = self;
     dp.allowsMultipleSelection = NO;
-    [_window.rootViewController presentViewController:dp animated:YES completion:nil];
+    [[self presenter] presentViewController:dp animated:YES completion:nil];
 }
 
 #pragma mark - 相册 / 文件
@@ -365,13 +484,13 @@ void SCStep(NSString *fmt, ...) {
         cfg.selectionLimit = 1;
         PHPickerViewController *pk = [[PHPickerViewController alloc] initWithConfiguration:cfg];
         pk.delegate = self;
-        [_window.rootViewController presentViewController:pk animated:YES completion:nil];
+        [[self presenter] presentViewController:pk animated:YES completion:nil];
     } else {
         UIImagePickerController *ip = [UIImagePickerController new];
         ip.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
         ip.mediaTypes = @[@"public.movie"];
         ip.delegate = self;
-        [_window.rootViewController presentViewController:ip animated:YES completion:nil];
+        [[self presenter] presentViewController:ip animated:YES completion:nil];
     }
 }
 

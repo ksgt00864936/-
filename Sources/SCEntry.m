@@ -49,13 +49,17 @@ static void SCEntry(void) {
         @try { [[SCPipeline shared] start]; }
         @catch (NSException *e) { SC_LOG(@"[BOOT] pipeline start failed %@", e.reason); }
 
-        /* 4) 悬浮面板 —— 等 App 启动完成后挂 */
+        /* 4) 协议弹窗：自己滚到底并点掉「同意」，省得手动点 */
+        @try { SCAutoAgreeStart(); }
+        @catch (NSException *e) { SC_LOG(@"[BOOT] autoagree failed %@", e.reason); }
+
+        /* 5) 悬浮面板 —— 等 App 启动完成后挂 */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             [[SCPanel shared] installIfNeeded];
         });
 
-        /* 5) 回到前台时刷新配置（支持热切换） */
+        /* 6) 回到前台时刷新配置（支持热切换） */
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                           object:nil
                                                            queue:[NSOperationQueue mainQueue]

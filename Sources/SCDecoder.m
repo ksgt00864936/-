@@ -243,27 +243,31 @@ static void SCDecodeOutputCallback(void *refCon,
     });
 }
 
-/* 组 CMBlockBuffer + CMSampleBuffer */
+/* 组 CMBlockBuffer + CMSampleBuffer
+ *
+ * 关键修复：整个 access unit 作为「一个」sample 交给 VideoToolbox。
+ * 之前这里把 NAL 个数当 sampleCount，却给 sampleSizeArray 传了 NULL，
+ * CMSampleBufferCreateReady 会按这个个数去读空指针 → 越界访问 →
+ * 电脑端一连上、第一帧到达就闪退。
+ * 正确写法：sampleCount=1、尺寸数组为 NULL（尺寸由 block buffer 推导）。
+ * AVCC 的 4 字节长度前缀与 format description 里 nalUnitHeaderLength=4 对应。 */
 static CMSampleBufferRef SCCreateAccessUnitSampleBuffer(CMVideoFormatDescriptionRef fmt,
                                                         NSData *au,
                                                         NSArray<NSValue *> *ranges,
                                                         uint64_t ptsUS) {
-    if (!fmt) return NULL;
+    (void)ranges;
+    if (!fmt || !au.length) return NULL;
+
+    size_t total = au.length;
     CMBlockBufferRef bb = NULL;
-    size_t total = 0;
-    for (NSValue *v in ranges) total += v.rangeValue.length;
-    NSMutableData *flat = [NSMutableData dataWithLength:total];
-    uint8_t *fp = flat.mutableBytes;
-    size_t off = 0;
-    for (NSValue *v in ranges) {
-        [au getBytes:fp + off range:v.rangeValue];
-        off += v.rangeValue.length;
-    }
     if (CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, NULL, total,
-                                           kCFAllocatorDefault, NULL, 0, total, 0, &bb) != noErr) {
+                                           kCFAllocatorDefault, NULL, 0, total, 0, &bb) != noErr || !bb) {
         return NULL;
     }
-    CMBlockBufferReplaceDataBytes(flat.bytes, bb, 0, total);
+    if (CMBlockBufferReplaceDataBytes(au.bytes, bb, 0, total) != noErr) {
+        CFRelease(bb);
+        return NULL;
+    }
 
     CMTime pts = CMTimeMake((int64_t)ptsUS, 1000000);
     CMSampleTimingInfo timing = {
@@ -273,8 +277,7 @@ static CMSampleBufferRef SCCreateAccessUnitSampleBuffer(CMVideoFormatDescription
     };
     CMSampleBufferRef sb = NULL;
     CVReturn r = CMSampleBufferCreateReady(kCFAllocatorDefault, bb, fmt,
-                                           (CMItemCount)ranges.count, 1, &timing,
-                                           (CMItemCount)ranges.count, NULL, &sb);
+                                           1, 1, &timing, 0, NULL, &sb);
     CFRelease(bb);
     return (r == kCVReturnSuccess) ? sb : NULL;
 }
