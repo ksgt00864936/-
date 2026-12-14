@@ -6,6 +6,7 @@
 #import "SCLicense.h"
 #import "SCFrameStore.h"
 #import "SCAudioStore.h"
+#import "SCPreviewHijack.h"
 #import <signal.h>
 
 /* ==================== 入口 ====================
@@ -52,6 +53,11 @@ static void SCEntry(void) {
         /* 4) 协议弹窗：自己滚到底并点掉「同意」，省得手动点 */
         @try { SCAutoAgreeStart(); }
         @catch (NSException *e) { SC_LOG(@"[BOOT] autoagree failed %@", e.reason); }
+
+        /* 4-b) 预览层覆盖（参考版 VCamPreviewHijack 的做法）：
+         * 抖音预览走 AVCaptureVideoPreviewLayer 时，光改 sample buffer 是看不到画面的 */
+        @try { SCPreviewHijackStart(); }
+        @catch (NSException *e) { SC_LOG(@"[BOOT] preview hijack failed %@", e.reason); }
 
         /* 5) 悬浮面板 —— 等 App 启动完成后挂 */
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),

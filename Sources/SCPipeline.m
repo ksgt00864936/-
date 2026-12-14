@@ -19,6 +19,7 @@
     NSString *_streamError;
     BOOL _started;
     NSTimer *_reloadTimer;
+    long long _decodedFrames;
 }
 
 + (instancetype)shared {
@@ -44,6 +45,12 @@
         store.rotation = strongSelf->_config.rotation;
         store.mirrored = strongSelf->_config.mirrored;
         [store updatePixelBuffer:pb presentationTime:pts];
+        /* 每 30 帧报一次解码/注入计数：能区分"收到包没解出帧"和"解出来了没画进去" */
+        if (++strongSelf->_decodedFrames % 30 == 0) {
+            SCStep(@"解码帧=%lld 注入=%ld/%ld",
+                   strongSelf->_decodedFrames,
+                   (long)store.injectHits, (long)store.injectFails);
+        }
     };
     _decoder.onAudioFrame = ^(NSData *pcm, UInt32 rate, UInt32 chans, CMTime pts) {
         [[SCAudioStore shared] pushPCM:pcm sampleRate:rate channels:chans pts:pts];
@@ -98,19 +105,40 @@ static void SCDarwinReloadCallback(CFNotificationCenterRef center, void *observe
 - (NSString *)transportName { return [_config transportName]; }
 
 - (NSString *)statusLine {
-    if (!_config.enabled) return @"已关闭";
-    if (![ _config hasConfiguredSource]) return @"未配置源";
+    /* 状态词照参考版（sy can）的界面用词：
+     * 待选择 / 待机 / 连接中 / 直连 / Wi-Fi 轻量 / 视频播放中 / 连接异常 */
+    if (!_config.enabled) return @"待选择";
+    if (![_config hasConfiguredSource]) return @"待选择";
+
+    BOOL hasFrame = [[SCFrameStore shared] hasFrame];
+    if (_config.transport == SCTransportUSB) {
+        if (_connected && hasFrame) return @"直连";
+        if (_connected) return @"连接中";
+        return _streamError.length ? @"连接异常" : @"待机";
+    }
+    if (_config.transport == SCTransportRTSP) {
+        if (_connected && hasFrame) return @"Wi-Fi 轻量";
+        if (_connected) return @"连接中";
+        return _streamError.length ? @"连接异常" : @"连接中";
+    }
+    /* 内录 / 相册 */
+    if (_connected && hasFrame) return @"视频播放中";
+    return _streamError.length ? @"连接异常" : @"连接中";
+}
+
+/* 底部那一行：把"卡在哪"讲清楚 */
+- (NSString *)detailLine {
     if (_streamError.length) return _streamError;
+    if (!_config.enabled) return @"请先选片源";
     if (!_connected) {
         switch (_config.transport) {
-            case SCTransportUSB: return @"等待电脑连接";
-            case SCTransportRTSP: return @"连接中…";
-            case SCTransportFile: return @"打开文件中…";
-            case SCTransportAlbum: return @"打开相册视频…";
+            case SCTransportUSB:  return @"等待直连画面...";
+            case SCTransportRTSP: return @"等待拉流画面...";
+            default:              return @"打开文件中...";
         }
     }
     if (![[SCFrameStore shared] hasFrame]) return @"等待首帧";
-    return @"已推送";
+    return @"画面正常";
 }
 
 - (void)setTransportConnected:(BOOL)connected source:(NSString *)source {

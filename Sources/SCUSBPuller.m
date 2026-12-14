@@ -1,9 +1,11 @@
 #import "SCUSBPuller.h"
 #import "SCPanel.h"
+#import "SCFrameStore.h"
 #import <sys/socket.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
 #import <arpa/inet.h>
+#import <ifaddrs.h>
 #import <unistd.h>
 #import <errno.h>
 
@@ -16,6 +18,27 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
         got += (size_t)n;
     }
     return YES;
+}
+
+/* 取手机当前局域网 IP，显示在面板上，方便电脑端手动填地址 */
+static NSString *SCLocalIP(void) {
+    NSString *fallback = nil;
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) != 0 || !list) return @"?";
+    for (struct ifaddrs *it = list; it; it = it->ifa_next) {
+        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET) continue;
+        NSString *name = [NSString stringWithUTF8String:it->ifa_name ?: ""];
+        if (!name.length || [name isEqualToString:@"lo0"]) continue;
+        struct sockaddr_in *sin = (struct sockaddr_in *)it->ifa_addr;
+        NSString *ip = [NSString stringWithUTF8String:inet_ntoa(sin->sin_addr)];
+        if ([name hasPrefix:@"en"] || [name hasPrefix:@"bridge"]) {
+            freeifaddrs(list);
+            return ip;
+        }
+        if (!fallback) fallback = ip;
+    }
+    freeifaddrs(list);
+    return fallback ?: @"?";
 }
 
 @implementation SCUSBPuller {
@@ -144,23 +167,26 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
         memset(&addr, 0, sizeof(addr));
         addr.sin_family = AF_INET;
         addr.sin_port = htons(_listenPort);
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        /* 关键修复：必须绑 0.0.0.0（INADDR_ANY）。
+         * 之前是 htonl(INADDR_LOOPBACK)=127.0.0.1，只有手机自己连得上，
+         * 电脑端（Wi-Fi / USB 共享网络）永远连不进来 → 一直停在"已监听、等待连接"、没画面。 */
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
-        SCStep(@"⑨ bind:28765");
+        SCStep(@"⑨ bind:0.0.0.0:%u", _listenPort);
         if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
             SC_LOG(@"[USB] USB listen failed errno=%d", errno);
             SCStep(@"⑨-a bind 失败 errno=%d（端口被占用？）", errno);
             close(fd);
             break;
         }
-        if (listen(fd, 1) != 0) {
+        if (listen(fd, 4) != 0) {
             SC_LOG(@"[USB] listen() failed errno=%d", errno);
             SCStep(@"⑨-b listen 失败 errno=%d", errno);
             close(fd);
             break;
         }
         _listenFD = fd;
-        SCStep(@"⑩ 已监听 %u，等待电脑连接", _listenPort);
+        SCStep(@"⑩ 已监听 %@:%u，等电脑连", SCLocalIP(), _listenPort);
 
         while (!_stopRequested && gen == _generation) {
             struct sockaddr_in peer;
@@ -300,6 +326,11 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
     _lastHealthAt = now;
     SC_LOG(@"[USB][HEALTH] video_packets=%lld audio_packets=%lld connected=%d",
            _videoPackets, _audioPackets, _connected);
+    /* 把链路计数直接写到面板上，连上了但没画面时一眼能看出卡在哪一段 */
+    SCFrameStore *st = [SCFrameStore shared];
+    SCStep(@"链路 连=%d 视频包=%lld 音频包=%lld 注入=%ld/%ld",
+           _connected ? 1 : 0, _videoPackets, _audioPackets,
+           (long)st.injectHits, (long)st.injectFails);
 }
 
 - (NSString *)lastError { return _lastErrorText ?: @""; }

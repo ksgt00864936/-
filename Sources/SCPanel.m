@@ -115,13 +115,14 @@ static BOOL SCAutoAgreeOnce(void) {
 void SCAutoAgreeStart(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        for (int i = 1; i <= 60; i++) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * NSEC_PER_SEC)),
+        /* 每 5 秒扫一次，共 12 次（1 分钟）。不每秒扫，省电也不干扰 App。 */
+        for (int i = 1; i <= 12; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 if (SCAutoAgreeOnce()) SC_LOG(@"[AUTOAGREE] ok");
             });
         }
-        SC_LOG(@"[AUTOAGREE] watcher started");
+        SC_LOG(@"[AUTOAGREE] watcher started (every 5s)");
     });
 }
 
@@ -137,7 +138,13 @@ void SCAutoAgreeStart(void) {
     UILabel *_titleLabel;
     UILabel *_currentLabel;
     UILabel *_statusLabel;
-    UIButton *_albumBtn, *_usbBtn, *_recBtn, *_mirrorBtn, *_rotateBtn, *_pullBtn;
+    UIButton *_albumBtn, *_usbBtn, *_recBtn, *_mirrorBtn, *_rotateBtn, *_pullBtn, *_muteBtn;
+    UIButton *_restoreBtn, *_previewBtn;
+    UIView *_previewCard;
+    UIImageView *_previewImage;
+    UILabel *_previewHint;
+    NSTimer *_previewTimer;
+    int _installTries;
     NSTimer *_statusTimer;
     BOOL _expanded;
     BOOL _installed;
@@ -152,8 +159,27 @@ void SCAutoAgreeStart(void) {
 
 #pragma mark - 安装
 
+/* 参考版的 setupWhenReady / onBecomeActive：等 App 真正有前台 scene 再挂窗口，
+ * 否则早期创建出来的 window 不显示（以前固定 1.5 秒，冷启动慢的时候会挂不上）。 */
+- (BOOL)hasActiveScene {
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+            if (![s isKindOfClass:[UIWindowScene class]]) continue;
+            if (s.activationState == UISceneActivationStateForegroundActive) return YES;
+        }
+        return NO;
+    }
+    return YES;
+}
+
 - (void)installIfNeeded {
     if (_installed) return;
+    if (![self hasActiveScene] && _installTries < 60) {
+        _installTries++;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self installIfNeeded]; });
+        return;
+    }
     _installed = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         [self buildWindow];
@@ -214,7 +240,7 @@ void SCAutoAgreeStart(void) {
                                                                                      action:@selector(onLongPress:)];
     [_bubble addGestureRecognizer:lp];
 
-    _panel = [[UIView alloc] initWithFrame:CGRectMake(0, 66, 300, 210)];
+    _panel = [[UIView alloc] initWithFrame:CGRectMake(0, 66, 300, 268)];
     _panel.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.97];
     _panel.layer.cornerRadius = 18;
     _panel.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -258,6 +284,12 @@ void SCAutoAgreeStart(void) {
     [_albumBtn addTarget:self action:@selector(albumTapped) forControlEvents:UIControlEventTouchUpInside];
     [_panel addSubview:_albumBtn];
 
+    _muteBtn = make(CGRectMake(16, 44, 62, 66), @"静音", [UIColor colorWithWhite:0.97 alpha:1]);
+    [_muteBtn setTitleColor:[UIColor darkTextColor] forState:UIControlStateNormal];
+    [_muteBtn.titleLabel setFont:[UIFont systemFontOfSize:12]];
+    [_muteBtn addTarget:self action:@selector(muteTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_panel addSubview:_muteBtn];
+
     _usbBtn = make(CGRectMake(86, 44, 62, 66), @"直连", green);
     [_usbBtn addTarget:self action:@selector(usbTapped) forControlEvents:UIControlEventTouchUpInside];
     [_panel addSubview:_usbBtn];
@@ -282,13 +314,119 @@ void SCAutoAgreeStart(void) {
     [_pullBtn addTarget:self action:@selector(pullTapped) forControlEvents:UIControlEventTouchUpInside];
     [_panel addSubview:_pullBtn];
 
-    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 188, 270, 16)];
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 238, 270, 16)];
     _statusLabel.font = [UIFont systemFontOfSize:11];
     _statusLabel.textColor = [UIColor grayColor];
-    _statusLabel.text = [SCPipeline shared].statusLine;
+    _statusLabel.text = [SCPipeline shared].detailLine;
     [_panel addSubview:_statusLabel];
 
+    /* ---- 第三行：恢复 / 预览（对应参考版的 restoreTapped / detectTapped） ---- */
+    _restoreBtn = make(CGRectMake(16, 192, 120, 38), @"恢复", [UIColor colorWithWhite:0.97 alpha:1]);
+    [_restoreBtn setTitleColor:[UIColor darkTextColor] forState:UIControlStateNormal];
+    [_restoreBtn.titleLabel setFont:[UIFont systemFontOfSize:12]];
+    [_restoreBtn addTarget:self action:@selector(restoreTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_panel addSubview:_restoreBtn];
+
+    _previewBtn = make(CGRectMake(146, 192, 138, 38), @"片源预览", [UIColor colorWithWhite:0.97 alpha:1]);
+    [_previewBtn setTitleColor:[UIColor darkTextColor] forState:UIControlStateNormal];
+    [_previewBtn.titleLabel setFont:[UIFont systemFontOfSize:12]];
+    [_previewBtn addTarget:self action:@selector(previewTapped) forControlEvents:UIControlEventTouchUpInside];
+    [_panel addSubview:_previewBtn];
+
+    [self buildPreviewCard];
+
     SC_LOG(@"[PANEL] installed");
+}
+
+#pragma mark - 片源预览（对应参考版 detectTapped / 片源预览）
+
+- (void)buildPreviewCard {
+    _previewCard = [[UIView alloc] initWithFrame:CGRectMake(0, 66, 300, 268)];
+    _previewCard.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.97];
+    _previewCard.layer.cornerRadius = 18;
+    _previewCard.layer.shadowColor = [UIColor blackColor].CGColor;
+    _previewCard.layer.shadowOpacity = 0.18;
+    _previewCard.layer.shadowRadius = 12;
+    _previewCard.layer.shadowOffset = CGSizeMake(0, 4);
+    _previewCard.hidden = YES;
+    [_window.rootViewController.view addSubview:_previewCard];
+
+    _previewImage = [[UIImageView alloc] initWithFrame:CGRectMake(12, 12, 276, 176)];
+    _previewImage.contentMode = UIViewContentModeScaleAspectFit;
+    _previewImage.backgroundColor = [UIColor blackColor];
+    _previewImage.layer.cornerRadius = 12;
+    _previewImage.layer.masksToBounds = YES;
+    [_previewCard addSubview:_previewImage];
+
+    _previewHint = [[UILabel alloc] initWithFrame:CGRectMake(16, 194, 268, 18)];
+    _previewHint.font = [UIFont systemFontOfSize:12];
+    _previewHint.textColor = [UIColor grayColor];
+    _previewHint.text = @"等待画面";
+    [_previewCard addSubview:_previewHint];
+
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.frame = CGRectMake(16, 218, 130, 38);
+    [cancel setTitle:@"取消" forState:UIControlStateNormal];
+    cancel.backgroundColor = [UIColor colorWithWhite:0.94 alpha:1];
+    [cancel setTitleColor:[UIColor darkTextColor] forState:UIControlStateNormal];
+    cancel.layer.cornerRadius = 12;
+    [cancel.titleLabel setFont:[UIFont systemFontOfSize:13]];
+    [cancel addTarget:self action:@selector(previewDismiss) forControlEvents:UIControlEventTouchUpInside];
+    [_previewCard addSubview:cancel];
+
+    UIButton *play = [UIButton buttonWithType:UIButtonTypeSystem];
+    play.frame = CGRectMake(154, 218, 130, 38);
+    [play setTitle:@"播放" forState:UIControlStateNormal];
+    play.backgroundColor = [UIColor colorWithRed:0.36 green:0.72 blue:0.42 alpha:1];
+    [play setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    play.layer.cornerRadius = 12;
+    [play.titleLabel setFont:[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]];
+    [play addTarget:self action:@selector(previewDismiss) forControlEvents:UIControlEventTouchUpInside];
+    [_previewCard addSubview:play];
+}
+
+- (void)previewTapped {
+    _expanded = YES;
+    [self applyLayout];
+    _panel.hidden = YES;
+    _previewCard.frame = CGRectMake(0, 66, 300, 268);
+    _previewCard.hidden = NO;
+    [self refreshPreview];
+    [_previewTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    _previewTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t) {
+        [weakSelf refreshPreview];
+    }];
+}
+
+- (void)refreshPreview {
+    UIImage *img = [[SCFrameStore shared] copyPreviewImage];
+    _previewImage.image = img;
+    if (img) {
+        _previewHint.text = @"画面正常，确认后点播放";
+    } else {
+        _previewHint.text = ([SCPipeline shared].shouldInject ? @"等待画面…" : @"请先选片源");
+    }
+}
+
+- (void)previewDismiss {
+    [_previewTimer invalidate];
+    _previewTimer = nil;
+    _previewCard.hidden = YES;
+    _panel.hidden = NO;
+    [self refreshButtons];
+}
+
+/* 参考版的「恢复」：停掉注入，切回原相机 */
+- (void)restoreTapped {
+    SCConfig *c = [SCConfig shared];
+    c.enabled = NO;
+    [c save];
+    _lastError = nil;
+    [[SCPipeline shared] reloadConfig];
+    SCStep(@"已切回原相机");
+    [self refreshButtons];
+    [self refreshStatus];
 }
 
 #pragma mark - 交互
@@ -306,7 +444,7 @@ void SCAutoAgreeStart(void) {
 /* 按"收起/展开"调整窗口大小，窗口只覆盖小球和面板本身 */
 - (void)applyLayout {
     CGRect screen = [UIScreen mainScreen].bounds;
-    CGFloat bw = 60, pw = 300, ph = 210, gap = 6;
+    CGFloat bw = 60, pw = 300, ph = 268, gap = 6;
     CGFloat cw = _expanded ? MAX(pw, bw) : bw;
     CGFloat ch = _expanded ? (bw + gap + ph) : bw;
 
@@ -318,7 +456,9 @@ void SCAutoAgreeStart(void) {
 
     _bubble.frame = CGRectMake(0, 0, bw, bw);
     _panel.frame = CGRectMake(0, bw + gap, pw, ph);
-    _panel.hidden = !_expanded;
+    _panel.hidden = !_expanded || (_previewCard && !_previewCard.hidden);
+    if (_previewCard) _previewCard.frame = CGRectMake(0, bw + gap, pw, ph);
+    if (_previewCard && !_previewCard.hidden) _previewCard.hidden = !_expanded;
 }
 
 - (void)toggleExpanded {
@@ -360,20 +500,29 @@ void SCAutoAgreeStart(void) {
     _pullBtn.backgroundColor = (c.transport == SCTransportRTSP) ? orange : white;
     _mirrorBtn.backgroundColor = c.mirrored ? green : white;
     _rotateBtn.backgroundColor = c.rotation ? green : white;
+    _muteBtn.backgroundColor = c.muted ? orange : white;
+    [_muteBtn setTitle:(c.muted ? @"已静音" : @"静音") forState:UIControlStateNormal];
+    [_muteBtn setTitleColor:(c.muted ? [UIColor whiteColor] : [UIColor darkTextColor])
+                   forState:UIControlStateNormal];
 
     [_usbBtn setTitleColor:(c.transport == SCTransportUSB) ? [UIColor whiteColor] : [UIColor darkTextColor] forState:UIControlStateNormal];
     [_recBtn setTitleColor:(c.transport == SCTransportFile) ? [UIColor whiteColor] : [UIColor darkTextColor] forState:UIControlStateNormal];
     [_pullBtn setTitleColor:(c.transport == SCTransportRTSP) ? [UIColor whiteColor] : [UIColor darkTextColor] forState:UIControlStateNormal];
 
     [_rotateBtn setTitle:[NSString stringWithFormat:@"旋转%ld", (long)c.rotation] forState:UIControlStateNormal];
+    /* 参考版的叫法：正在播本地视频时显示"内录开" */
+    [_recBtn setTitle:((c.transport == SCTransportFile && c.enabled) ? @"内录开" : @"内录")
+             forState:UIControlStateNormal];
     [_currentLabel setText:[NSString stringWithFormat:@"当前：%@", [SCPipeline shared].statusLine]];
 }
 
 - (void)refreshStatus {
+    /* 右上角：只显示"当前：直连/待机/视频播放中"这类状态词；
+     * 底部：显示执行到第几步或错误详情。参考版也是这个分工。 */
     NSString *line = gSCStep.length ? gSCStep
-                   : (_lastError.length ? _lastError : [SCPipeline shared].statusLine);
+                   : (_lastError.length ? _lastError : [SCPipeline shared].detailLine);
     _statusLabel.text = line;
-    _currentLabel.text = [NSString stringWithFormat:@"当前：%@", line];
+    _currentLabel.text = [NSString stringWithFormat:@"当前：%@", [SCPipeline shared].statusLine];
 }
 
 - (void)refreshStatusNow {
@@ -451,6 +600,14 @@ void SCAutoAgreeStart(void) {
     c.mirrored = !c.mirrored;
     [c save];
     [SCFrameStore shared].mirrored = c.mirrored;
+    [self refreshButtons];
+}
+
+/* 参考版面板的「静音」：一键关掉注入的音频（保留画面） */
+- (void)muteTapped {
+    SCConfig *c = [SCConfig shared];
+    c.muted = !c.muted;
+    [c save];
     [self refreshButtons];
 }
 

@@ -20,7 +20,8 @@
 - (void)setTransportConnected:(BOOL)connected source:(NSString *)source;
 
 /* 供 UI 用 */
-- (NSString *)statusLine;
+- (NSString *)statusLine;      /* 状态词：待机/直连/Wi-Fi 轻量/视频播放中/连接异常 */
+- (NSString *)detailLine;      /* 详细原因：等待直连画面/等待首帧/具体错误 */
 - (BOOL)isTransportConnected;
 - (NSString *)transportName;
 - (void)setLocalPath:(NSString *)path;
