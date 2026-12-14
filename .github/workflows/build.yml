@@ -14,48 +14,64 @@ jobs:
       - name: 环境信息
         run: |
           xcodebuild -version
-          echo "SDK:"; xcodebuild -showsdks | head -20
+          xcrun --sdk iphoneos --show-sdk-version
 
-      - name: 安装 ldid（Theos 打包签名必需）
+      - name: 安装 ldid（Theos 编译过程需要）
         run: |
           brew install ldid-procursus || brew install ldid || true
           if ! command -v ldid >/dev/null 2>&1; then
             SRC=$(ls "$(brew --prefix)"/bin/*ldid* 2>/dev/null | head -1)
-            echo "candidate: $SRC"
             if [ -n "$SRC" ]; then ln -sf "$SRC" "$(brew --prefix)/bin/ldid"; fi
           fi
-          echo "--- ldid 检查 ---"
           command -v ldid || true
-          ldid -v || true
 
-      - name: 安装 Theos（macOS 直接复用 Xcode SDK）
+      - name: 安装 Theos
         run: |
           git clone --quiet --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
           echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
-          ls "$RUNNER_TEMP/theos/makefiles" | head
 
-      - name: 编译
+      - name: 编译主库
         run: |
           make clean || true
-          make ARCHS=arm64 FINALPACKAGE=1 V=1
+          make ARCHS=arm64 FINALPACKAGE=1
 
-      - name: 收集产物
+      - name: 编译探针库（空壳，只打一行日志）
         run: |
           mkdir -p out
-          SRC=$(find .theos/obj -maxdepth 1 -name 'SyCanClone.dylib' | head -1)
-          if [ -z "$SRC" ]; then
-            SRC=$(find .theos/obj -name 'SyCanClone.dylib' ! -path '*debug*' | head -1)
-          fi
-          echo "source: $SRC"
-          test -n "$SRC" || (echo "!! 找不到产物" && exit 1)
+          printf '%s\n' '#import <Foundation/Foundation.h>' '__attribute__((constructor)) static void SCProbeEntry(void) { NSLog(@"[SCPROBE] dylib loaded ok"); }' > SCProbe.m
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 \
+            -dynamiclib -fobjc-arc -framework Foundation \
+            -install_name @executable_path/SCProbe.dylib \
+            -o out/SCProbe.dylib SCProbe.m
+          file out/SCProbe.dylib
+
+      - name: 收集主库产物（只取裁剪后的正式版）
+        run: |
+          SRC=$(find .theos -name 'SyCanClone.dylib' -not -path '*debug*' | head -1)
+          echo "collected: $SRC"
+          if [ -z "$SRC" ]; then echo "::error::没找到 SyCanClone.dylib"; exit 1; fi
           cp "$SRC" out/SyCanClone.dylib
           ls -la out
-          file out/SyCanClone.dylib
 
-      - name: 确认已签名
+      - name: 用 codesign 做标准 ad-hoc 签名（关键步骤）
         run: |
-          otool -l out/SyCanClone.dylib | grep -A3 LC_CODE_SIGNATURE || (echo "!! 产物没有代码签名" && exit 1)
-          codesign -dvvv out/SyCanClone.dylib || true
+          set -x
+          for f in out/SyCanClone.dylib out/SCProbe.dylib; do
+            codesign --remove-signature "$f" 2>/dev/null || true
+            codesign --force --sign - --identifier "$(basename "$f")" "$f"
+          done
+
+      - name: 校验签名（不合格就让构建变红）
+        run: |
+          for f in out/SyCanClone.dylib out/SCProbe.dylib; do
+            echo "================ $f ================"
+            codesign -dvvv "$f" 2>&1 | tee cs.txt
+            if ! grep -q 'Signature=adhoc' cs.txt; then echo "::error::$f 不是 adhoc 签名"; exit 1; fi
+            if ! codesign -v "$f"; then echo "::error::$f 签名自校验失败"; exit 1; fi
+            if ! otool -l "$f" | grep -q LC_CODE_SIGNATURE; then echo "::error::$f 没有 LC_CODE_SIGNATURE"; exit 1; fi
+            if otool -l "$f" | grep -q __DWARF; then echo "::error::$f 是 debug 版（含 __DWARF）"; exit 1; fi
+          done
           ls -la out
 
       - uses: actions/upload-artifact@v4
