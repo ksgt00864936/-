@@ -16,6 +16,18 @@ jobs:
           xcodebuild -version
           echo "SDK:"; xcodebuild -showsdks | head -20
 
+      - name: 安装 ldid（Theos 打包签名必需）
+        run: |
+          brew install ldid-procursus || brew install ldid || true
+          if ! command -v ldid >/dev/null 2>&1; then
+            SRC=$(ls "$(brew --prefix)"/bin/*ldid* 2>/dev/null | head -1)
+            echo "candidate: $SRC"
+            if [ -n "$SRC" ]; then ln -sf "$SRC" "$(brew --prefix)/bin/ldid"; fi
+          fi
+          echo "--- ldid 检查 ---"
+          command -v ldid || true
+          ldid -v || true
+
       - name: 安装 Theos（macOS 直接复用 Xcode SDK）
         run: |
           git clone --quiet --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
@@ -39,9 +51,3 @@ jobs:
           name: SyCanClone-dylib
           path: out/*.dylib
           if-no-files-found: error
-
-      - name: 失败时输出日志
-        if: failure()
-        run: |
-          echo "===== 构建失败，下面是编译日志尾部 ====="
-          tail -n 80 build.log 2>/dev/null || true
