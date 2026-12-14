@@ -278,7 +278,7 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
         if (_sps && _pps) {
             NSMutableData *avcc = [NSMutableData data];
             const uint8_t *spsB = (const uint8_t *)_sps.bytes;
-uint8_t hdr[6] = { 1, spsB[1], spsB[2], spsB[3], 0xFF, 0xE1 };
+            uint8_t hdr[6] = { 1, spsB[1], spsB[2], spsB[3], 0xFF, 0xE1 };
             [avcc appendBytes:hdr length:6];
             uint8_t l16[2] = { (uint8_t)(_sps.length >> 8), (uint8_t)_sps.length };
             [avcc appendBytes:l16 length:2];
@@ -446,7 +446,7 @@ fail:
 - (void)handleH264NAL:(NSData *)nal ts:(uint32_t)ts marker:(BOOL)marker {
     if (!nal.length) return;
     const uint8_t *nb = (const uint8_t *)nal.bytes;
-const uint8_t nalType = nb[0] & 0x1F;
+    const uint8_t nalType = nb[0] & 0x1F;
     if (nalType == 7) { _sps = nal; return; }
     if (nalType == 8) { _pps = nal; return; }
 

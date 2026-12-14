@@ -9,7 +9,84 @@ static inline void SC_CopyPlane(uint8_t *dst, size_t dstStride,
     for (size_t y = 0; y < h; y++) memcpy(dst + y * dstStride, src + y * srcStride, row);
 }
 
-@implementation SCFrameStore
+@implementation SCFrameStore {
+    CVPixelBufferRef _current;      /* 持有的最新源帧 */
+    NSLock *_lock;
+    NSMutableArray<id<SCFrameReader>> *_readers;
+    CIContext *_ciContext;
+}
+
++ (instancetype)shared {
+    static SCFrameStore *inst;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inst = [SCFrameStore new];
+    });
+    return inst;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _lock = [NSLock new];
+        _readers = [NSMutableArray new];
+        _ciContext = [CIContext contextWithOptions:nil];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_current) CVPixelBufferRelease(_current);
+}
+
+#pragma mark - 帧写入 / 读取
+
+- (void)updatePixelBuffer:(CVPixelBufferRef)src presentationTime:(CMTime)pts {
+    if (!src) return;
+    CVPixelBufferRef retained = CVPixelBufferRetain(src);
+
+    [_lock lock];
+    if (_current) CVPixelBufferRelease(_current);
+    _current = retained;
+    self.pts = pts;
+    NSArray<id<SCFrameReader>> *readers = [_readers copy];
+    [_lock unlock];
+
+    for (id<SCFrameReader> r in readers) {
+        if ([r respondsToSelector:@selector(frameStoreDidUpdatePresentationTime:)]) {
+            [r frameStoreDidUpdatePresentationTime:pts];
+        }
+    }
+}
+
+- (CVPixelBufferRef)copyCurrentPixelBuffer CF_RETURNS_RETAINED {
+    [_lock lock];
+    CVPixelBufferRef pb = _current;
+    if (pb) CVPixelBufferRetain(pb);
+    [_lock unlock];
+    return pb;
+}
+
+- (BOOL)hasFrame {
+    [_lock lock];
+    BOOL ok = (_current != NULL);
+    [_lock unlock];
+    return ok;
+}
+
+- (void)addFrameReader:(id<SCFrameReader>)reader {
+    if (!reader) return;
+    [_lock lock];
+    if (![_readers containsObject:reader]) [_readers addObject:reader];
+    [_lock unlock];
+}
+
+- (void)removeFrameReader:(id<SCFrameReader>)reader {
+    if (!reader) return;
+    [_lock lock];
+    [_readers removeObject:reader];
+    [_lock unlock];
+}
 
 #pragma mark - 注入
 
@@ -86,9 +163,9 @@ static inline void SC_CopyPlane(uint8_t *dst, size_t dstStride,
                       CGAffineTransformMakeTranslation(-placed.extent.origin.x,
                                                        -placed.extent.origin.y)];
             CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            [_ci render:placed toCVPixelBuffer:camera
-                  bounds:CGRectMake(0, 0, (CGFloat)cw, (CGFloat)chh)
-              colorSpace:cs];
+            [_ciContext render:placed toCVPixelBuffer:camera
+                        bounds:CGRectMake(0, 0, (CGFloat)cw, (CGFloat)chh)
+                   colorSpace:cs];
             CGColorSpaceRelease(cs);
             ok = YES;
         } @catch (NSException *e) {
@@ -114,7 +191,7 @@ static inline void SC_CopyPlane(uint8_t *dst, size_t dstStride,
     CVPixelBufferRef src = [self copyCurrentPixelBuffer];
     if (!src) return nil;
     CIImage *ci = [CIImage imageWithCVPixelBuffer:src];
-    CGImageRef cg = [_ci createCGImage:ci fromRect:ci.extent];
+    CGImageRef cg = [_ciContext createCGImage:ci fromRect:ci.extent];
     CVPixelBufferRelease(src);
     if (!cg) return nil;
     UIImage *img = [UIImage imageWithCGImage:cg];
