@@ -35,6 +35,15 @@ static SCStillFn origStillImage;
 typedef void (*SCTapFn)(id, SEL, NSUInteger, AVAudioFrameCount, AVAudioFormat *, id);
 static SCTapFn origInstallTap;
 
+/* hook 函数前向声明（定义在文件后部） */
+static void SCSetVideoDelegate(id self, SEL _cmd, id delegate, dispatch_queue_t queue);
+static void SCSetAudioDelegate(id self, SEL _cmd, id delegate, dispatch_queue_t queue);
+static void SCStartRunning(id self, SEL _cmd);
+static void SCStopRunning(id self, SEL _cmd);
+static id SCStillImage(id self, SEL _cmd, id connection);
+static void SCInstallTap(id self, SEL _cmd, NSUInteger bus, AVAudioFrameCount size,
+                         AVAudioFormat *format, AVAudioNodeTapBlock block);
+
 @implementation SCHookInstaller {
     BOOL _installed;
 }
@@ -89,6 +98,8 @@ static SCTapFn origInstallTap;
         }
     }
 }
+
+@end
 
 #pragma mark - Video
 
@@ -218,5 +229,3 @@ static void SCInstallTap(id self, SEL _cmd, NSUInteger bus, AVAudioFrameCount si
     origInstallTap(self, _cmd, bus, size, format, wrapped);
     SC_TRACE(@"[HOOK] audio tap installed bus=%lu", (unsigned long)bus);
 }
-
-@end
