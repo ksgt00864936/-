@@ -1,0 +1,47 @@
+name: build-dylib
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          xcodebuild -version
+          echo "SDK:"; xcodebuild -showsdks | head -20
+
+      - name: 安装 Theos（macOS 直接复用 Xcode SDK）
+        run: |
+          git clone --quiet --recursive https://github.com/theos/theos.git "$RUNNER_TEMP/theos"
+          echo "THEOS=$RUNNER_TEMP/theos" >> "$GITHUB_ENV"
+          ls "$RUNNER_TEMP/theos/makefiles" | head
+
+      - name: 编译
+        run: |
+          make clean || true
+          make ARCHS=arm64 FINALPACKAGE=1 V=1
+
+      - name: 收集产物
+        run: |
+          mkdir -p out
+          find .theos -name 'SyCanClone.dylib' -exec cp {} out/ \;
+          ls -la out
+          file out/SyCanClone.dylib || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SyCanClone-dylib
+          path: out/*.dylib
+          if-no-files-found: error
+
+      - name: 失败时输出日志
+        if: failure()
+        run: |
+          echo "===== 构建失败，下面是编译日志尾部 ====="
+          tail -n 80 build.log 2>/dev/null || true
