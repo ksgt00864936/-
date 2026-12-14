@@ -238,9 +238,9 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
         }
     }
     if (videoControl) *baseURL = videoControl;
-    SC_LOG(@"[RTSP] SDP sps=%lu pps=%lu asc=%lu control=%@",
+    SC_LOG(@"[RTSP] SDP sps=%lu pps=%lu asc=%lu control=%@ audio=%@",
            (unsigned long)_sps.length, (unsigned long)_pps.length,
-           (unsigned long)_asc.length, videoControl ?: @"-");
+           (unsigned long)_asc.length, videoControl ?: @"-", audioControl ?: @"-");
     return YES;
 }
 
@@ -261,6 +261,11 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
 
     NSMutableDictionary *h = [NSMutableDictionary dictionary];
     NSMutableData *body = [NSMutableData data];
+
+    /* 注意：这些 __strong 变量必须声明在任何 goto 之前，否则 ARC 不允许跳过初始化 */
+    NSString *vTransport = @"RTP/AVP/TCP;unicast;interleaved=0-1";
+    NSString *vURL = _url;
+    NSString *aTransport = @"RTP/AVP/TCP;unicast;interleaved=2-3";
 
     if (![self sendRequest:@"OPTIONS" url:_url extra:nil]) { goto fail; }
     if (![self readResponse:h body:body]) { goto fail; }
@@ -296,8 +301,6 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
     }
 
     [h removeAllObjects];
-    NSString *vTransport = @"RTP/AVP/TCP;unicast;interleaved=0-1";
-    NSString *vURL = _url;
     if (![self sendRequest:@"SETUP" url:vURL
                      extra:[NSString stringWithFormat:@"Transport: %@\r\n", vTransport]]) { goto fail; }
     if (![self readResponse:h body:body]) { goto fail; }
@@ -307,7 +310,6 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
 
     /* 音频通道（很多 OBS 场景推流没有音频，失败就继续纯视频） */
     [h removeAllObjects];
-    NSString *aTransport = @"RTP/AVP/TCP;unicast;interleaved=2-3";
     if ([self sendRequest:@"SETUP" url:vURL
                     extra:[NSString stringWithFormat:@"Transport: %@\r\n", aTransport]]) {
         NSMutableDictionary *ah = [NSMutableDictionary dictionary];
@@ -338,7 +340,7 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
         uint8_t hdr[3];
         if (recv(fd, hdr, 3, MSG_WAITALL) != 3) { [self readLoopDidEnd]; break; }
         uint16_t len = (hdr[1] << 8) | hdr[2];
-        if (len > SC_MAX_PAYLOAD) { [self readLoopDidEnd]; break; }
+        if ((uint32_t)len > SC_MAX_PAYLOAD) { [self readLoopDidEnd]; break; }
         NSMutableData *pkt = [NSMutableData dataWithLength:len];
         if (len && recv(fd, pkt.mutableBytes, len, MSG_WAITALL) != len) { [self readLoopDidEnd]; break; }
         [self handleInterleaved:hdr[0] data:pkt];
@@ -377,6 +379,7 @@ fail:
     const BOOL marker = (p[1] >> 7) & 1;
     const uint8_t pt = p[1] & 0x7F;
     const uint16_t seq = (p[2] << 8) | p[3];
+    (void)seq;
     const uint32_t ts = SCReadBE32(p + 4);
 
     NSUInteger off = 12 + 4 * csrcCount;
@@ -403,7 +406,6 @@ fail:
     /* 视频：H.264 RTP 负载 -> 单 NAL 或 FU-A 分片 */
     const uint8_t nalHeader = p[off];
     const uint8_t nalType = nalHeader & 0x1F;
-    const uint8_t fuType = (nalHeader >> 5) & 0x07;
 
     if (pt == 96 && nalType == 28) { /* FU-A */
         if (end - off < 2) return;
