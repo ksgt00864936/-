@@ -5,13 +5,14 @@
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface SCPanel () <PHPickerViewControllerDelegate, UIDocumentPickerDelegate, UIImagePickerControllerDelegate>
+@interface SCPanel () <PHPickerViewControllerDelegate, UIDocumentPickerDelegate,
+                        UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @end
 
 @implementation SCPanel {
     UIWindow *_window;
     UIView *_panel;
-    UIView *_bubble;
+    UIButton *_bubble;
     UILabel *_titleLabel;
     UILabel *_currentLabel;
     UILabel *_statusLabel;

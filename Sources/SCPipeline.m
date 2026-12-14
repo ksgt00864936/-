@@ -5,6 +5,7 @@
 #import "SCDecoder.h"
 #import "SCFrameStore.h"
 #import "SCAudioStore.h"
+#import <unistd.h>
 
 @implementation SCPipeline {
     SCConfig *_config;

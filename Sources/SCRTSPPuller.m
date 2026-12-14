@@ -194,7 +194,6 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
 
 - (BOOL)parseSDP:(NSString *)sdp baseURL:(NSString **)baseURL {
     NSArray *lines = [sdp componentsSeparatedByString:@"\n"];
-    NSMutableString *control;
     NSString *videoControl = nil, *audioControl = nil;
     NSString *curMedia = nil;
     for (NSString *raw in lines) {
@@ -238,7 +237,6 @@ enum { SCChannelVideoRTP = 0, SCChannelVideoRTCP = 1, SCChannelAudioRTP = 2, SCC
             }
         }
     }
-    (void)control;
     if (videoControl) *baseURL = videoControl;
     SC_LOG(@"[RTSP] SDP sps=%lu pps=%lu asc=%lu control=%@",
            (unsigned long)_sps.length, (unsigned long)_pps.length,

@@ -36,6 +36,7 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
     CFTimeInterval _lastHealthAt;
     long long _videoPackets;
     long long _audioPackets;
+    NSString *_lastErrorText;
 }
 
 - (instancetype)initWithPort:(uint16_t)port {
@@ -286,6 +287,6 @@ static BOOL SCReadExact(int fd, void *buf, size_t len) {
            _videoPackets, _audioPackets, _connected);
 }
 
-- (NSString *)lastError { return _lastError ?: @""; }
+- (NSString *)lastError { return _lastErrorText ?: @""; }
 
 @end

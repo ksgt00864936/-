@@ -12,7 +12,7 @@ typedef void (^SCUSBStateCallback)(BOOL connected, NSString *reason);
 @property (nonatomic, assign) uint16_t listenPort;
 @property (nonatomic, copy) SCFrameCallback onVideoFrame;   /* 解出的 CVPixelBuffer */
 @property (nonatomic, copy) SCAudioCallback onAudioFrame;
-@property (nonatomic, copy) SCDecoder *decoder;
+@property (nonatomic, strong) SCDecoder *decoder;
 @property (nonatomic, copy) SCUSBStateCallback onStateChanged;
 @property (nonatomic, readonly, getter=isRunning) BOOL running;
 @property (nonatomic, readonly, getter=isConnected) BOOL connected;
