@@ -1,0 +1,9 @@
+Package: com.sycan.clone
+Name: SyCanClone
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Description: Douyin virtual camera / audio injector (USB, RTSP, local media)
+Maintainer: sycan
+Author: sycan
+Section: Tweaks
+Depends: firmware (>= 15.0)
